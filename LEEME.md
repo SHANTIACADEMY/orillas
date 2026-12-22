@@ -34,3 +34,4 @@ entregan a la publicación desde la rama `main`.
 ## Fotos y textos
 Cada nota cita sus fuentes y el autor y la licencia de su foto. Las notas se redactan con ayuda de
 inteligencia artificial y Juan Ignacio Amodeo revisa cada una antes de publicarla.
+<!-- Prueba temporal autorizada de reglas de main; no fusionar. -->
