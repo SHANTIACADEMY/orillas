@@ -1,0 +1,68 @@
+# Publica orillas.app (sitio + blog) en Cloudflare Pages. SOLO desde la rama main.
+# - Todos los días a las 9:00 de Argentina (12:00 UTC): sale la nota con fecha de hoy.
+#   GitHub puede demorar unos minutos el inicio; nunca lo adelanta.
+# - Cada vez que se fusiona un cambio aprobado en main.
+# - A mano, desde Actions ("Run workflow"), eligiendo main.
+# Protecciones:
+# - La clave de Cloudflare vive SOLO en el environment "produccion" (no en los secretos del
+#   repositorio). GitHub entrega esa clave únicamente a trabajos que corren en main (regla de
+#   ramas del environment, configurada en GitHub, fuera del código de las ramas).
+# - Además, este trabajo no corre si la rama no es main (freno contra el uso accidental).
+# - armar.sh --produccion usa la hora real: antes de las 09:00 la nota del día no entra,
+#   aunque alguien haga push o lo corra a mano.
+# Si los controles fallan (pie distinto, enlace roto, nota futura en la salida), no se publica nada.
+name: Publicar orillas.app
+on:
+  schedule:
+    - cron: "0 12 * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: publicar-orillas
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  publicar:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: produccion
+      url: https://orillas.app
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pillow==11.* pyyaml==6.*
+      - name: Revisar los flujos antes de usar la clave
+        run: python3 scripts/verificar_flujos.py
+      - name: Fotos ya bajadas (para no bajarlas todos los días)
+        uses: actions/cache@v4
+        with:
+          path: .cache-fotos
+          key: fotos-${{ hashFiles('blog/notas/*.md') }}
+          restore-keys: fotos-
+      - name: Armar y verificar (hora real de Argentina)
+        run: scripts/armar.sh --produccion
+      - name: Frenar si falta la clave o si la salida es un ensayo
+        env:
+          HAY_CLAVE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          test "$HAY_CLAVE" = "true" || { echo "NO SE PUBLICA: falta la clave en el environment produccion."; exit 1; }
+          test ! -e _salida/ENSAYO-NO-PUBLICAR.txt || { echo "NO SE PUBLICA: la salida es un ensayo."; exit 1; }
+      - name: Publicar en Cloudflare Pages (proyecto orillas)
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: _salida
+          command: pages deploy public --project-name=orillas --branch=main --commit-dirty=true
+          gitHubToken: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,33 @@
+# Verificar un cambio propuesto (PR hacia main) ANTES de fusionarlo.
+# No publica nada y no usa ninguna clave: no referencia secretos ni el environment "produccion".
+# Es el control obligatorio ("verificar") que pide la regla de la rama main.
+name: Verificar cambio
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: verificar-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pillow==11.* pyyaml==6.*
+      - name: Revisar los flujos (nadie puede sacar la clave desde un PR)
+        run: python3 scripts/verificar_flujos.py
+      - name: Lo que saldría ahora (hora real de Argentina)
+        run: FOTOS=remoto scripts/armar.sh
+      - name: Todas las notas, también las futuras (ensayo, no se publica)
+        run: FOTOS=remoto scripts/armar.sh --ensayo
+      - name: Pruebas de los controles
+        run: python3 scripts/probar_controles.py
