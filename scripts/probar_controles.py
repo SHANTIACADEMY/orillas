@@ -96,7 +96,7 @@ prueba("pie en inglés con otros enlaces frena la publicación", c != 0 and "mis
 
 # --- Flujos de GitHub Actions ---
 c, s = correr(repo, "python3", "scripts/verificar_flujos.py")
-prueba("los flujos actuales pasan", c == 0, s)
+prueba("los flujos actuales y la plantilla de aislamiento pasan (sintaxis y reglas)", c == 0 and "1 plantilla de pruebas" in s, s)
 cambios = {
     "publicar.yml se dispara en un PR": ("publicar.yml", "  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n"),
     "publicar.yml sin environment produccion": ("publicar.yml", "    environment:\n      name: produccion\n      url: https://orillas.app\n", ""),
@@ -117,6 +117,35 @@ for nombre, (archivo, viejo, nuevo) in cambios.items():
     c, s = correr(r3, "python3", "scripts/verificar_flujos.py")
     prueba(f"se detecta: {nombre}", c != 0, s)
     shutil.rmtree(os.path.dirname(r3), ignore_errors=True)
+
+# --- Plantilla de la prueba de aislamiento (pruebas/aislamiento-secretos.yml) ---
+bloque = '''        run: |
+          if [ -n "$CLAVE" ]; then
+            echo "clave: RECIBIDA (MAL)"
+            exit 1
+          else
+            echo "clave: NO recibida (bien)"
+          fi
+'''
+cambios_plantilla = {
+    "run en una línea con «clave: …» (YAML inválido, el error del 22/12)": (bloque,
+        '        run: if [ -n "$CLAVE" ]; then echo "clave: RECIBIDA (MAL)"; exit 1; else echo "clave: NO recibida (bien)"; fi\n'),
+    "un echo que muestra la clave": ('echo "clave: NO recibida (bien)"', 'echo "clave: $CLAVE"'),
+    "el run lee el secreto directo": ('if [ -n "$CLAVE" ]; then\n            echo "clave: RECIBIDA (MAL)"',
+                                      'if [ -n "${{ secrets.CLOUDFLARE_API_TOKEN }}" ]; then\n            echo "clave: RECIBIDA (MAL)"'),
+    "con_environment sin el environment produccion": ("    environment: produccion\n", ""),
+    "bash inválido en el run": ("          fi\n  con_environment:", "          fi fi\n  con_environment:"),
+    "la prueba corre en otra rama": ('branches: ["prueba/aislamiento"]', 'branches: ["main"]'),
+}
+for nombre, (viejo, nuevo) in cambios_plantilla.items():
+    r5 = copia()
+    p5 = os.path.join(r5, "pruebas/aislamiento-secretos.yml")
+    t = open(p5, encoding="utf-8").read()
+    assert viejo in t, nombre
+    open(p5, "w", encoding="utf-8").write(t.replace(viejo, nuevo, 1))
+    c, s = correr(r5, "python3", "scripts/verificar_flujos.py")
+    prueba(f"se detecta en la plantilla de aislamiento: {nombre}", c != 0 and "NO SE PUBLICA" in s, s)
+    shutil.rmtree(os.path.dirname(r5), ignore_errors=True)
 
 # --- fechar.py ---
 r4 = copia()
