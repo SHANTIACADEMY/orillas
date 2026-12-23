@@ -21,6 +21,20 @@ carpeta_notas = args[args.index("--notas") + 1]
 pie = open(pie_ruta, encoding="utf-8").read().strip()
 pie_en = open(pie_en_ruta, encoding="utf-8").read().strip()
 errores = []
+calendario = []
+for archivo in sorted(os.listdir(carpeta_notas)):
+    if not archivo.endswith(".md"):
+        continue
+    cab = open(os.path.join(carpeta_notas, archivo), encoding="utf-8").read().split("\n---\n", 1)[0]
+    fecha = re.search(r"^fecha:\s*(\d{4}-\d{2}-\d{2})\s*$", cab, re.M)
+    slug = re.search(r"^slug:\s*(\S+)\s*$", cab, re.M)
+    if not fecha or not slug:
+        errores.append(f"{archivo}: falta fecha o slug")
+        continue
+    sale = datetime.datetime.combine(datetime.date.fromisoformat(fecha.group(1)), datetime.time(9, 0), TZ)
+    calendario.append((fecha.group(1), slug.group(1), sale, "PENDIENTE" not in cab))
+# Derivado de las notas y el reloj, no de lo que haya generado el armador.
+hay_blog = any(ensayo or (sale <= ahora and completa) for _, _, sale, completa in calendario)
 
 def esqueleto(html):
     """Etiquetas, clases y enlaces del pie, sin el texto (que cambia por idioma)."""
@@ -28,6 +42,13 @@ def esqueleto(html):
 
 if esqueleto(pie) != esqueleto(pie_en):
     errores.append("pie.html y pie-en.html no tienen la misma estructura, estilos y enlaces")
+
+if hay_blog:
+    ancla = '<a href="/partners.html">Partners</a>'
+    if pie.count(ancla) != 1 or pie_en.count(ancla) != 1:
+        errores.append("los pies base no tienen un único enlace a Partners")
+    pie = pie.replace(ancla, ancla + ' · <a href="/blog/">Blog</a>', 1)
+    pie_en = pie_en.replace(ancla, ancla + ' · <a href="/blog/">Blog (Spanish)</a>', 1)
 
 def archivo_de(href):
     ruta = href.split("#")[0].split("?")[0]
@@ -53,6 +74,17 @@ for p in sorted(paginas):
         errores.append(f"{nombre}: no tiene pie")
     elif m.group(0).strip() != esperado:
         errores.append(f"{nombre}: el pie es distinto al pie único ({'pie-en.html' if en_ingles else 'pie.html'})")
+    if m and len(re.findall(r'href="[^"]+"', m.group(0))) != (12 if hay_blog else 11):
+        errores.append(f"{nombre}: el pie debe tener {12 if hay_blog else 11} enlaces")
+    # El menú español enlaza el blog solo cuando hay alguna nota elegible.
+    menu = re.search(r'<header class="nav(?: blog-disponible)?">.*?</header>', s, re.S)
+    enlaces_blog = re.findall(r'<a\b[^>]*href="/blog/"[^>]*>(.*?)</a>', menu.group(0), re.S) if menu else []
+    esperado_menu = ["Blog"] if hay_blog and not en_ingles else []
+    if not menu or enlaces_blog != esperado_menu:
+        errores.append(f"{nombre}: menú Blog incorrecto (esperado {len(esperado_menu)})")
+    if esperado_menu and ('class="nav blog-disponible"' not in menu.group(0) or
+                          s.count('<style id="orillas-blog-nav">') != 1):
+        errores.append(f"{nombre}: menú Blog sin ajuste móvil único")
     # 2. enlaces internos que existan
     for href in re.findall(r'href="(/[^"]*)"', s):
         if href.startswith("//"):
@@ -96,21 +128,12 @@ if not ensayo:
     for f in ("sitemap.xml", "blog/feed.xml"):
         ruta = os.path.join(pub, f)
         textos[f] = open(ruta, encoding="utf-8").read() if os.path.exists(ruta) else ""
-    for archivo in sorted(os.listdir(carpeta_notas)):
-        if not archivo.endswith(".md"):
-            continue
-        cab = open(os.path.join(carpeta_notas, archivo), encoding="utf-8").read().split("\n---\n", 1)[0]
-        fecha = re.search(r"^fecha:\s*(\d{4}-\d{2}-\d{2})\s*$", cab, re.M)
-        slug = re.search(r"^slug:\s*(\S+)\s*$", cab, re.M)
-        if not fecha or not slug:
-            errores.append(f"{archivo}: falta fecha o slug"); continue
-        sale = datetime.datetime.combine(datetime.date.fromisoformat(fecha.group(1)), datetime.time(9, 0), TZ)
+    for fecha, s_, sale, _ in calendario:
         if sale <= ahora:
             continue
         futuras += 1
-        s_ = slug.group(1)
         if os.path.exists(os.path.join(pub, "blog", s_)):
-            errores.append(f"blog/{s_}/: la nota sale el {fecha.group(1)} a las 09:00 y ya está en la salida")
+            errores.append(f"blog/{s_}/: la nota sale el {fecha} a las 09:00 y ya está en la salida")
         for f, t in textos.items():
             if f"/blog/{s_}/" in t:
                 errores.append(f"{f}: menciona blog/{s_}/ antes de su hora de salida")

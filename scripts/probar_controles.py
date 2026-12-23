@@ -44,6 +44,47 @@ def verif(repo, ahora, *extra):
                   "sitio/parciales/pie-en.html", "--notas", "blog/notas", "--ahora", ahora, *extra)
 
 
+def enlaces_blog_correctos(repo, disponible):
+    for raiz, _, archivos in os.walk(os.path.join(repo, "_salida/public")):
+        for archivo in archivos:
+            if not archivo.endswith(".html") or re.fullmatch(r"google[0-9a-f]+\.html", archivo):
+                continue
+            s = open(os.path.join(raiz, archivo), encoding="utf-8").read()
+            menu = re.search(r'<header class="nav(?: blog-disponible)?">.*?</header>', s, re.S)
+            pie = re.search(r'<footer class="foot">.*?</footer>', s, re.S)
+            if not menu or not pie:
+                return False
+            ingles = '<html lang="en">' in s
+            links_menu = re.findall(r'<a\b[^>]*href="/blog/"[^>]*>(.*?)</a>', menu.group(0))
+            links_pie = re.findall(r'<a\b[^>]*href="/blog/"[^>]*>(.*?)</a>', pie.group(0))
+            if links_menu != (["Blog"] if disponible and not ingles else []):
+                return False
+            if links_pie != (["Blog (Spanish)" if ingles else "Blog"] if disponible else []):
+                return False
+            if len(re.findall(r'href="[^"]+"', pie.group(0))) != (12 if disponible else 11):
+                return False
+            if s.count('<style id="orillas-blog-nav">') != (1 if disponible and not ingles else 0):
+                return False
+    return True
+
+
+def sitio_sin_otros_cambios(repo):
+    """Quitar solo las adiciones autorizadas debe recuperar cada HTML fuente."""
+    for archivo in os.listdir(os.path.join(repo, "sitio/public")):
+        if not archivo.endswith(".html"):
+            continue
+        fuente = open(os.path.join(repo, "sitio/public", archivo), encoding="utf-8").read()
+        salida = open(os.path.join(repo, "_salida/public", archivo), encoding="utf-8").read()
+        salida = re.sub(r'<style id="orillas-blog-nav">.*?</style>\n', "", salida, flags=re.S)
+        salida = salida.replace(' · <a href="/blog/">Blog (Spanish)</a>', "")
+        salida = salida.replace(' · <a href="/blog/">Blog</a>', "")
+        salida = salida.replace('<a href="/blog/">Blog</a>', "")
+        salida = salida.replace('class="nav blog-disponible"', 'class="nav"')
+        if salida != fuente:
+            return False
+    return True
+
+
 repo = copia()
 fecha1, slug1 = primera(repo)
 total = len(notas(repo))
@@ -53,9 +94,15 @@ ultima = notas(repo)[-1][:10]
 c, s = correr(repo, "scripts/armar.sh", "--ahora", f"{fecha1}T08:59")
 prueba("08:59 del día de la primera nota: no sale ninguna y no hay /blog/",
        c == 0 and "0 notas publicadas" in s and not os.path.exists(os.path.join(repo, "_salida/public/blog")), s)
+prueba("08:59: pies de 11 enlaces, sin menú Blog ni cambios en el sitio",
+       c == 0 and enlaces_blog_correctos(repo, False) and sitio_sin_otros_cambios(repo), s)
 c, s = correr(repo, "scripts/armar.sh", "--ahora", f"{fecha1}T09:00")
 prueba("09:00 del mismo día: sale la primera nota",
        c == 0 and s.startswith("1 notas publicadas") and os.path.exists(os.path.join(repo, f"_salida/public/blog/{slug1}/index.html")), s)
+prueba("09:00: menú Blog en español y pies de 12 enlaces con rótulos por idioma",
+       c == 0 and enlaces_blog_correctos(repo, True), s)
+prueba("la navegación generada preserva el resto de los HTML y el archivo de Google",
+       c == 0 and sitio_sin_otros_cambios(repo), s)
 c, s = correr(repo, "scripts/armar.sh", "--ahora", f"{ultima}T09:00")
 prueba(f"09:00 del día de la última nota: salen las {total}", c == 0 and s.startswith(f"{total} notas publicadas"), s)
 c, s = correr(repo, "scripts/armar.sh", "--produccion", "--ahora", f"{ultima}T09:00")
@@ -93,6 +140,45 @@ t = open(p, encoding="utf-8").read()
 open(p, "w", encoding="utf-8").write(re.sub(r'href="/[^"]*"', 'href="/otro.html"', t, count=1))
 c, s = correr(r2, "scripts/armar.sh", "--ahora", f"{fecha1}T09:00")
 prueba("pie en inglés con otros enlaces frena la publicación", c != 0 and "misma estructura" in s, s)
+
+# --- Blog condicional: ausencia, duplicados y nota todavía incompleta ---
+for nombre, archivo, viejo, nuevo, error in [
+    ("menú Blog ausente", "index.html", '<a href="/blog/">Blog</a>', "", "menú Blog incorrecto"),
+    ("menú Blog duplicado", "index.html", '<a href="/blog/">Blog</a>',
+     '<a href="/blog/">Blog</a><a href="/blog/" class="extra">Blog</a>', "menú Blog incorrecto"),
+    ("Blog ausente en el pie inglés", "partners.html", ' · <a href="/blog/">Blog (Spanish)</a>', "", "el pie es distinto"),
+    ("Blog duplicado en el pie inglés", "partners.html", ' · <a href="/blog/">Blog (Spanish)</a>',
+     ' · <a href="/blog/">Blog (Spanish)</a> · <a href="/blog/">Blog (Spanish)</a>', "el pie es distinto"),
+    ("Blog sin indicación Spanish en Partners", "partners.html", 'href="/blog/">Blog (Spanish)</a>',
+     'href="/blog/">Blog</a>', "el pie es distinto"),
+    ("menú Blog sin estilo móvil", "index.html", '<style id="orillas-blog-nav">',
+     '<style id="otro-estilo">', "menú Blog sin ajuste móvil"),
+]:
+    correr(repo, "scripts/armar.sh", "--ahora", f"{fecha1}T09:00")
+    p = os.path.join(repo, "_salida/public", archivo)
+    t = open(p, encoding="utf-8").read()
+    assert viejo in t, nombre
+    open(p, "w", encoding="utf-8").write(t.replace(viejo, nuevo, 1))
+    c, s = verif(repo, f"{fecha1}T09:00")
+    prueba(f"se detecta: {nombre}", c != 0 and error in s, s)
+
+correr(repo, "scripts/armar.sh", "--ahora", f"{fecha1}T08:59")
+p = os.path.join(repo, "_salida/public/index.html")
+t = open(p, encoding="utf-8").read()
+open(p, "w", encoding="utf-8").write(t.replace("</nav>", '<a href="/blog/">Blog</a></nav>', 1))
+c, s = verif(repo, f"{fecha1}T08:59")
+prueba("un enlace Blog antes de la primera publicación frena la salida",
+       c != 0 and "menú Blog incorrecto" in s and "enlace roto /blog/" in s, s)
+
+r6 = copia()
+p = os.path.join(r6, "blog/notas", notas(r6)[0])
+t = open(p, encoding="utf-8").read()
+open(p, "w", encoding="utf-8").write(t.replace("\n---\n", "\ncontrol_prueba: PENDIENTE\n---\n", 1))
+c, s = correr(r6, "scripts/armar.sh", "--ahora", f"{fecha1}T09:00")
+prueba("una nota incompleta no habilita Blog aunque ya haya llegado su hora",
+       c == 0 and "0 notas publicadas" in s and enlaces_blog_correctos(r6, False) and
+       not os.path.exists(os.path.join(r6, "_salida/public/blog")), s)
+shutil.rmtree(os.path.dirname(r6), ignore_errors=True)
 
 # --- Flujos de GitHub Actions ---
 c, s = correr(repo, "python3", "scripts/verificar_flujos.py")
@@ -151,10 +237,22 @@ for nombre, (viejo, nuevo) in cambios_plantilla.items():
 r4 = copia()
 c, s = correr(r4, "python3", "scripts/fechar.py", "2000-01-01")
 prueba("fechar.py rechaza una fecha que ya salió", c != 0 and "ya pasó" in s, s)
+# Calendario de prueba estable: una publicada y el resto todavía pendientes.
+originales = notas(r4)
+for i, archivo in enumerate(originales):
+    fecha = "2000-01-01" if i == 0 else f"2098-01-{i:02d}"
+    p = os.path.join(r4, "blog/notas", archivo)
+    t = open(p, encoding="utf-8").read()
+    open(p, "w", encoding="utf-8").write(re.sub(r"^fecha: \d{4}-\d{2}-\d{2}$", f"fecha: {fecha}", t, count=1, flags=re.M))
+    os.rename(p, os.path.join(r4, "blog/notas", fecha + archivo[10:]))
+publicada = os.path.join(r4, "blog/notas", "2000-01-01" + originales[0][10:])
+texto_publicada = open(publicada, encoding="utf-8").read()
 c, s = correr(r4, "python3", "scripts/fechar.py", "2099-03-01")
 fechas = [f[:10] for f in notas(r4)]
-prueba("fechar.py corre las notas en orden, una por día",
-       c == 0 and fechas == [f"2099-03-{d:02d}" for d in range(1, total + 1)], s)
+prueba("fechar.py conserva la publicada y corre las pendientes en orden, una por día",
+       c == 0 and fechas == ["2000-01-01"] + [f"2099-03-{d:02d}" for d in range(1, total)] and
+       [f[10:] for f in notas(r4)] == [f[10:] for f in originales] and
+       open(publicada, encoding="utf-8").read() == texto_publicada, s)
 
 shutil.rmtree(os.path.dirname(repo), ignore_errors=True)
 shutil.rmtree(os.path.dirname(r2), ignore_errors=True)
