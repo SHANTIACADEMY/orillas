@@ -21,6 +21,14 @@ BASE = "https://orillas.app"
 AQUI = os.path.dirname(os.path.abspath(__file__))
 ESTILOS = "/styles-v3.1.3.css"  # se reemplaza con --estilos (armar.sh lo toma del sitio)
 ESTILOS_BLOG = "/blog/blog-v1.css"
+ESTILO_NAV_BLOG = """<style id="orillas-blog-nav">
+@media (max-width:600px){
+.nav.blog-disponible{gap:5px}
+.nav.blog-disponible .brand{flex-shrink:0}
+.nav.blog-disponible nav{display:flex;align-items:center;flex-wrap:nowrap;gap:5px;white-space:nowrap}
+.nav.blog-disponible nav a{margin-left:0;font-size:12.5px;line-height:1.5;display:inline-flex;align-items:center;min-height:44px;margin-block:calc((1.5em - 44px)/2)}
+}
+</style>"""
 TZ = datetime.timezone(datetime.timedelta(hours=-3))
 HORA_SALIDA = datetime.time(9, 0)
 
@@ -188,6 +196,7 @@ def head(titulo, desc, canon, imagen=None, extra=""):
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{ESTILOS}">
 <link rel="stylesheet" href="{ESTILOS_BLOG}">
+{ESTILO_NAV_BLOG}
 {extra}</head>
 <body>
 """
@@ -321,6 +330,39 @@ def escribir(ruta, txt):
     open(ruta, "w", encoding="utf-8").write(txt)
 
 
+def pie_con_blog(pie, en_ingles=False):
+    ancla = '<a href="/partners.html">Partners</a>'
+    assert pie.count(ancla) == 1 and 'href="/blog/"' not in pie, "pie base inesperado"
+    texto = "Blog (Spanish)" if en_ingles else "Blog"
+    return pie.replace(ancla, ancla + f' · <a href="/blog/">{texto}</a>', 1)
+
+
+def nav_con_blog(nav):
+    assert nav.count("</nav>") == 1 and 'href="/blog/"' not in nav, "menú base inesperado"
+    return nav.replace('class="nav"', 'class="nav blog-disponible"', 1).replace(
+        "</nav>", '<a href="/blog/">Blog</a></nav>', 1)
+
+
+def enlazar_blog_en_sitio(salida, pie, pie_en):
+    """Solo modifica la copia de salida; no enlaza un blog todavía inexistente."""
+    for pagina in PAGINAS_SITIO:
+        ruta = os.path.join(salida, pagina.lstrip("/") or "index.html")
+        texto = open(ruta, encoding="utf-8").read()
+        en_ingles = re.search(r'<html[^>]*lang="en"', texto) is not None
+        texto, cantidad = re.subn(r'<footer class="foot">.*?</footer>',
+                                 lambda _: (pie_en if en_ingles else pie).strip(),
+                                 texto, count=1, flags=re.S)
+        assert cantidad == 1, f"{pagina}: falta el pie"
+        if not en_ingles:
+            texto, cantidad = re.subn(r'<header class="nav">.*?</header>',
+                                     lambda m: nav_con_blog(m.group(0)),
+                                     texto, count=1, flags=re.S)
+            assert cantidad == 1, f"{pagina}: falta el menú"
+            assert texto.count("</head>") == 1, f"{pagina}: cabecera inesperada"
+            texto = texto.replace("</head>", ESTILO_NAV_BLOG + "\n</head>", 1)
+        escribir(ruta, texto)
+
+
 def main():
     args = sys.argv[1:]
     salida = args[0]
@@ -359,6 +401,12 @@ def main():
     for n in publicadas:
         if n["completa"]:
             n["img"] = preparar_fotos(n, salida, modo, cache)
+    if publicadas:
+        pie = pie_con_blog(pie)
+        ruta_pie_en = os.path.join(os.path.dirname(ruta_pie), "pie-en.html")
+        pie_en = pie_con_blog(open(ruta_pie_en, encoding="utf-8").read(), en_ingles=True)
+        nav = nav_con_blog(nav)
+        enlazar_blog_en_sitio(salida, pie, pie_en)
     for n in publicadas:
         escribir(f"{salida}/blog/{n['slug']}/index.html", pagina_nota(n, publicadas, nav, pie))
     if not publicadas:
