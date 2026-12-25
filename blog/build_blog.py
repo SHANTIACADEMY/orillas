@@ -177,7 +177,7 @@ def preparar_fotos(n, salida, modo, cache):
             "card": out["card"], "og": out["og"], "ld": [out["16x9"], out["4x3"], out["1x1"]]}
 
 
-def head(titulo, desc, canon, imagen=None, extra=""):
+def head(titulo, desc, canon, imagen=None, extra="", tipo="article"):
     og_img = f'<meta property="og:image" content="{e(imagen)}">' if imagen else ""
     return f"""<!doctype html>
 <html lang="es">
@@ -187,7 +187,7 @@ def head(titulo, desc, canon, imagen=None, extra=""):
 <title>{e(titulo)}</title>
 <meta name="description" content="{e(desc)}">
 <link rel="canonical" href="{BASE}{canon}">
-<meta property="og:type" content="article"><meta property="og:site_name" content="Orillas"><meta property="og:locale" content="es_AR">
+<meta property="og:type" content="{e(tipo)}"><meta property="og:site_name" content="Orillas"><meta property="og:locale" content="es_AR">
 <meta property="og:title" content="{e(titulo)}"><meta property="og:description" content="{e(desc)}"><meta property="og:url" content="{BASE}{canon}">
 {og_img}<meta name="twitter:card" content="summary_large_image">
 <link rel="alternate" type="application/rss+xml" title="Blog de Orillas" href="/blog/feed.xml">
@@ -290,7 +290,9 @@ def pagina_lista(titulo, h1, intro, canon, notas, nav, pie, filtros=True):
             f'<a href="/blog/{d["slug"]}/">{e(k)}</a>' for k, d in DESTINOS.items()
             if any(n["destino"] == k for n in notas)) + "</p>"
     tarjetas = "".join(tarjeta(n) for n in notas) or '<p class="muted">Muy pronto, la primera nota.</p>'
-    return (head(titulo, intro, canon) + nav +
+    # notas ya está filtrada por fecha: no usar imágenes de artículos futuros.
+    imagen = next((n["img"]["og"] for n in notas if n["completa"]), None)
+    return (head(titulo, intro, canon, imagen=imagen, tipo="website") + nav +
             f"""<main class="page wrap">
 <p class="eyebrow dark">Blog de Orillas</p>
 <h1>{e(h1)}</h1>
@@ -313,7 +315,8 @@ def rss(notas):
 
 
 def sitemap(notas, hoy):
-    urls = [(BASE + p, None) for p in PAGINAS_SITIO]
+    # Pages redirige los HTML a sus URLs sin extensión; el sitemap usa esos destinos.
+    urls = [(BASE + (p[:-5] if p.endswith(".html") else p), None) for p in PAGINAS_SITIO]
     urls.append((BASE + "/blog/", notas[0]["fecha"] if notas else None))
     for k, d in DESTINOS.items():
         de = [n for n in notas if n["destino"] == k]
@@ -345,7 +348,8 @@ def nav_con_blog(nav):
 
 def enlazar_blog_en_sitio(salida, pie, pie_en):
     """Solo modifica la copia de salida; no enlaza un blog todavía inexistente."""
-    for pagina in PAGINAS_SITIO:
+    # La página de error comparte navegación, pero nunca entra al sitemap.
+    for pagina in PAGINAS_SITIO + ["/404.html"]:
         ruta = os.path.join(salida, pagina.lstrip("/") or "index.html")
         texto = open(ruta, encoding="utf-8").read()
         en_ingles = re.search(r'<html[^>]*lang="en"', texto) is not None
