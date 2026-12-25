@@ -3,6 +3,7 @@
 no toca los archivos reales, no usa claves y no publica nada.
 Uso: python3 scripts/probar_controles.py      (necesita python3 y pyyaml; no baja fotos)"""
 import os, re, shutil, subprocess, sys, tempfile
+import xml.etree.ElementTree as ET
 
 RAIZ = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 resultados = []
@@ -179,6 +180,143 @@ prueba("una nota incompleta no habilita Blog aunque ya haya llegado su hora",
        c == 0 and "0 notas publicadas" in s and enlaces_blog_correctos(r6, False) and
        not os.path.exists(os.path.join(r6, "_salida/public/blog")), s)
 shutil.rmtree(os.path.dirname(r6), ignore_errors=True)
+
+# --- Canónicas y contrato estático de errores (no simula Cloudflare) ---
+base = "https://orillas.app"
+rutas_base = {
+    "index.html": "/", "paquetes.html": "/paquetes", "partners.html": "/partners",
+    "creditos.html": "/creditos", "privacidad.html": "/privacidad", "phuket.html": "/phuket",
+    "koh-samui.html": "/koh-samui", "chiang-mai.html": "/chiang-mai", "bangkok.html": "/bangkok",
+}
+salida = os.path.join(repo, "_salida/public")
+
+
+def leer_salida(archivo):
+    return open(os.path.join(salida, archivo), encoding="utf-8").read()
+
+
+def metadatos_correctos(archivo, url):
+    texto = leer_salida(archivo)
+    return (re.findall(r'<link rel="canonical" href="([^"]+)">', texto) == [url] and
+            re.findall(r'<meta property="og:url" content="([^"]+)">', texto) == [url])
+
+
+c, s = correr(repo, "scripts/armar.sh", "--ahora", f"{fecha1}T08:59")
+prueba("las nueve páginas declaran canonical y og:url finales antes del blog",
+       c == 0 and all(metadatos_correctos(a, base + u) for a, u in rutas_base.items()), s)
+urls = [n.text for n in ET.fromstring(leer_salida("sitemap.xml")).findall("{*}url/{*}loc")]
+prueba("sitemap previo: nueve URLs finales, sin 404 ni archivo de Google",
+       len(urls) == 9 and set(urls) == {base + u for u in rutas_base.values()})
+error404 = leer_salida("404.html")
+prueba("404 raíz con noindex y contenido propio antes de la primera nota",
+       '<meta name="robots" content="noindex,follow">' in error404 and
+       '<h1>No encontramos esta página</h1>' in error404 and
+       'rel="canonical"' not in error404 and 'property="og:url"' not in error404 and
+       'href="/blog/"' not in error404 and error404 != leer_salida("index.html"))
+
+c, s = correr(repo, "scripts/armar.sh", "--ahora", f"{fecha1}T09:00")
+prueba("blog y primera nota conservan sus canónicas con barra final",
+       c == 0 and metadatos_correctos("blog/index.html", base + "/blog/") and
+       metadatos_correctos(f"blog/{slug1}/index.html", base + f"/blog/{slug1}/"), s)
+error404 = leer_salida("404.html")
+prueba("404 recibe Blog y pie común sin entrar en sitemap ni RSS",
+       enlaces_blog_correctos(repo, True) and
+       error404.count('href="/blog/"') == 2 and
+       base + "/404" not in leer_salida("sitemap.xml") and
+       base + "/404" not in leer_salida("blog/feed.xml"))
+# El chequeo interpreta HTML, no depende del orden de atributos ni de comillas dobles.
+p = os.path.join(salida, "index.html")
+t = leer_salida("index.html")
+open(p, "w", encoding="utf-8").write(t.replace(
+    '<link rel="canonical" href="https://orillas.app/">',
+    "<link href='https://orillas.app/' rel='canonical'>").replace(
+    '<meta property="og:url" content="https://orillas.app/">',
+    "<meta content='https://orillas.app/' property='og:url'>"))
+c, s = verif(repo, f"{fecha1}T09:00")
+prueba("canónicas válidas con otro orden de atributos y comillas simples", c == 0, s)
+
+for nombre, archivo, viejo, nuevo, error in [
+    ("canonical con atributo ambiguo", "index.html", '<link rel="canonical" href="https://orillas.app/">',
+     '<link rel="canonical" href="https://otro.example/" href="https://orillas.app/">', "metadatos con atributos duplicados"),
+    ("canonical ausente", "index.html", '<link rel="canonical" href="https://orillas.app/">', "", "canonical debe ser única"),
+    ("canonical duplicada", "index.html", '<link rel="canonical" href="https://orillas.app/">',
+     '<link rel="canonical" href="https://orillas.app/"><link rel="canonical" href="https://orillas.app/">', "canonical debe ser única"),
+    ("canonical con extensión", "paquetes.html", 'rel="canonical" href="https://orillas.app/paquetes"',
+     'rel="canonical" href="https://orillas.app/paquetes.html"', "canonical debe ser única"),
+    ("og:url incorrecta", "partners.html", 'property="og:url" content="https://orillas.app/partners"',
+     'property="og:url" content="https://orillas.app/"', "og:url debe ser única"),
+    ("og:url ausente", "privacidad.html", '<meta property="og:url" content="https://orillas.app/privacidad">', "", "og:url debe ser única"),
+    ("og:url duplicada", "index.html", '<meta property="og:url" content="https://orillas.app/">',
+     '<meta property="og:url" content="https://orillas.app/"><meta property="og:url" content="https://orillas.app/">', "og:url debe ser única"),
+    ("404 indexable", "404.html", 'content="noindex,follow"', 'content="index,follow"', "404.html: debe tener robots"),
+    ("404 canónica hacia portada", "404.html", "</head>",
+     '<link rel="canonical" href="https://orillas.app/"></head>', "404.html: no debe declarar canonical"),
+    ("404 sin menú Blog", "404.html", '<a href="/blog/">Blog</a></nav>', "</nav>", "menú Blog incorrecto"),
+    ("sitemap con 404", "sitemap.xml", "</urlset>",
+     "<url><loc>https://orillas.app/404</loc></url></urlset>", "sitemap.xml: debe contener exactamente"),
+    ("sitemap con archivo Google", "sitemap.xml", "</urlset>",
+     "<url><loc>https://orillas.app/google0123456789abcdef.html</loc></url></urlset>", "sitemap.xml: debe contener exactamente"),
+    ("sitemap con URL redirigida", "sitemap.xml", "<loc>https://orillas.app/paquetes</loc>",
+     "<loc>https://orillas.app/paquetes.html</loc>", "sitemap.xml: debe contener exactamente"),
+    ("sitemap con URL duplicada", "sitemap.xml", "</urlset>",
+     "<url><loc>https://orillas.app/</loc></url></urlset>", "sitemap.xml: hay URLs duplicadas"),
+    ("RSS con 404", "blog/feed.xml", "</channel>",
+     "<item><title>Error</title><link>https://orillas.app/404</link></item></channel>", "blog/feed.xml: no debe incluir"),
+    ("enlace sin extensión inexistente aunque haya 404", "index.html", "</main>",
+     '<a href="/no-existe">x</a></main>', "enlace roto /no-existe"),
+]:
+    c, s = correr(repo, "scripts/armar.sh", "--ahora", f"{fecha1}T09:00")
+    assert c == 0, s
+    p = os.path.join(salida, archivo)
+    t = leer_salida(archivo)
+    assert viejo in t, nombre
+    open(p, "w", encoding="utf-8").write(t.replace(viejo, nuevo, 1))
+    c, s = verif(repo, f"{fecha1}T09:00")
+    prueba(f"se detecta: {nombre}", c != 0 and error in s, s)
+
+correr(repo, "scripts/armar.sh", "--ahora", f"{fecha1}T09:00")
+os.mkdir(os.path.join(salida, "carpeta-vacia"))
+p = os.path.join(salida, "index.html")
+t = leer_salida("index.html")
+open(p, "w", encoding="utf-8").write(t.replace(
+    "</main>", '<a href="/carpeta-vacia">x</a></main>', 1))
+c, s = verif(repo, f"{fecha1}T09:00")
+prueba("un directorio sin index.html no valida un enlace roto",
+       c != 0 and "enlace roto /carpeta-vacia" in s, s)
+
+correr(repo, "scripts/armar.sh", "--ahora", f"{fecha1}T09:00")
+os.remove(os.path.join(salida, "404.html"))
+c, s = verif(repo, f"{fecha1}T09:00")
+prueba("falta 404 raíz se detecta antes de publicar", c != 0 and "falta 404.html" in s, s)
+
+# Índice y categorías: website y la imagen de la nota elegible más reciente.
+# Contrastar la imagen del listado con la del artículo, no con el algoritmo de fotos.
+def og(archivo, propiedad):
+    return re.findall(r'<meta property="' + re.escape(propiedad) + r'" content="([^"]*)">', leer_salida(archivo))
+
+
+c, s = correr(repo, "scripts/armar.sh", "--ahora", f"{fecha1}T09:00")
+primera_img = og(f"blog/{slug1}/index.html", "og:image")
+listas = [os.path.relpath(os.path.join(raiz, "index.html"), salida)
+          for raiz, _, archivos in os.walk(os.path.join(salida, "blog"))
+          if "index.html" in archivos and
+          "BlogPosting" not in open(os.path.join(raiz, "index.html"), encoding="utf-8").read()]
+prueba("índice y categorías usan website con imagen de la primera nota elegible",
+       c == 0 and len(primera_img) == 1 and
+       all(og(a, "og:type") == ["website"] and og(a, "og:image") == primera_img for a in listas), s)
+prueba("las notas mantienen og:type article", og(f"blog/{slug1}/index.html", "og:type") == ["article"])
+
+segunda_cab = open(os.path.join(repo, "blog/notas", notas(repo)[1]), encoding="utf-8").read().split("\n---\n", 1)[0]
+fecha2 = re.search(r"^fecha: (\S+)", segunda_cab, re.M).group(1)
+slug2 = re.search(r"^slug: (\S+)", segunda_cab, re.M).group(1)
+c, s = correr(repo, "scripts/armar.sh", "--ahora", f"{fecha2}T08:59")
+prueba("la imagen del índice no se adelanta a una nota futura",
+       c == 0 and og("blog/index.html", "og:image") == primera_img and
+       not os.path.exists(os.path.join(salida, "blog", slug2)), s)
+c, s = correr(repo, "scripts/armar.sh", "--ahora", f"{fecha2}T09:00")
+prueba("la imagen del índice cambia cuando se publica la siguiente nota",
+       c == 0 and og("blog/index.html", "og:image") == og(f"blog/{slug2}/index.html", "og:image") and
+       len(og(f"blog/{slug2}/index.html", "og:image")) == 1, s)
 
 # --- Flujos de GitHub Actions ---
 c, s = correr(repo, "python3", "scripts/verificar_flujos.py")

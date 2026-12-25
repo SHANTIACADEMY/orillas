@@ -9,6 +9,7 @@ El pie tiene que ser exactamente el pie único: pie.html en las páginas en espa
 pie-en.html en las páginas en inglés (lang="en", hoy solo Partners). Los dos pies tienen que
 tener la misma estructura, los mismos estilos y los mismos enlaces en el mismo orden."""
 import datetime, json, os, re, sys, xml.dom.minidom
+from html.parser import HTMLParser
 
 TZ = datetime.timezone(datetime.timedelta(hours=-3))
 args = sys.argv[1:]
@@ -55,8 +56,56 @@ def archivo_de(href):
     if not ruta or ruta == "/":
         return os.path.join(pub, "index.html")
     p = os.path.join(pub, ruta.lstrip("/"))
-    return os.path.join(p, "index.html") if ruta.endswith("/") else p
+    if ruta.endswith("/") or os.path.isdir(p):
+        return os.path.join(p, "index.html")
+    if os.path.isfile(p):
+        return p
+    # Resolver sólo HTML reales; 404.html nunca vuelve válido un enlace roto.
+    if not os.path.splitext(ruta)[1] and os.path.isfile(p + ".html"):
+        return p + ".html"
+    return p
 
+
+class Metadatos(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.en_head = False
+        self.canonicas, self.og_urls, self.robots = [], [], []
+        self.duplicados = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "head":
+            self.en_head = True
+        if not self.en_head:
+            return
+        if tag in ("link", "meta"):
+            nombres = [k for k, _ in attrs]
+            if len(nombres) != len(set(nombres)):
+                self.duplicados.append(tag)
+        a = dict(attrs)
+        if tag == "link" and "canonical" in (a.get("rel") or "").lower().split():
+            self.canonicas.append(a.get("href"))
+        if tag == "meta" and (a.get("property") or "").lower() == "og:url":
+            self.og_urls.append(a.get("content"))
+        if tag == "meta" and (a.get("name") or "").lower() == "robots":
+            self.robots.append((a.get("content") or "").lower())
+
+    def handle_endtag(self, tag):
+        if tag == "head":
+            self.en_head = False
+
+
+def url_canonica(nombre):
+    if nombre == "index.html":
+        return "https://orillas.app/"
+    if nombre.endswith("/index.html"):
+        return "https://orillas.app/" + nombre[:-len("index.html")]
+    return "https://orillas.app/" + nombre[:-len(".html")]
+
+
+if not os.path.isfile(os.path.join(pub, "404.html")):
+    errores.append("falta 404.html en la raíz de la salida")
+urls_esperadas = set()
 paginas = []
 for raiz, _, archivos in os.walk(pub):
     for a in archivos:
@@ -66,6 +115,22 @@ for raiz, _, archivos in os.walk(pub):
 for p in sorted(paginas):
     nombre = os.path.relpath(p, pub)
     s = open(p, encoding="utf-8").read()
+    metas = Metadatos()
+    metas.feed(s)
+    if metas.duplicados:
+        errores.append(f"{nombre}: metadatos con atributos duplicados")
+    if nombre == "404.html":
+        if len(metas.robots) != 1 or set(re.split(r"[\s,]+", metas.robots[0])) != {"noindex", "follow"}:
+            errores.append("404.html: debe tener robots noindex,follow")
+        if metas.canonicas or metas.og_urls:
+            errores.append("404.html: no debe declarar canonical ni og:url")
+    else:
+        esperada = url_canonica(nombre)
+        urls_esperadas.add(esperada)
+        if metas.canonicas != [esperada]:
+            errores.append(f"{nombre}: canonical debe ser única y apuntar a {esperada}")
+        if metas.og_urls != [esperada]:
+            errores.append(f"{nombre}: og:url debe ser única y apuntar a {esperada}")
     # 1. mismo pie en todas las páginas
     m = re.search(r'<footer class="foot">.*?</footer>', s, re.S)
     en_ingles = re.search(r'<html[^>]*lang="en"', s) is not None
@@ -89,7 +154,7 @@ for p in sorted(paginas):
     for href in re.findall(r'href="(/[^"]*)"', s):
         if href.startswith("//"):
             continue
-        if not os.path.exists(archivo_de(href)):
+        if not os.path.isfile(archivo_de(href)):
             errores.append(f"{nombre}: enlace roto {href}")
     # 3. datos estructurados válidos
     for bloque in re.findall(r'<script type="application/ld\+json">(.*?)</script>', s, re.S):
@@ -116,10 +181,24 @@ for f in ("sitemap.xml",) + (("blog/feed.xml",) if os.path.exists(os.path.join(p
     except Exception as ex:
         errores.append(f"{f}: no se puede leer ({ex})"); continue
     if f == "sitemap.xml":
-        for loc in doc.getElementsByTagName("loc"):
-            ruta = loc.firstChild.data.replace("https://orillas.app", "") or "/"
-            if not os.path.exists(archivo_de(ruta)):
+        urls = ["".join(n.data for n in loc.childNodes if n.nodeType == n.TEXT_NODE).strip()
+                for loc in doc.getElementsByTagName("loc")]
+        if len(urls) != len(set(urls)):
+            errores.append("sitemap.xml: hay URLs duplicadas")
+        if set(urls) != urls_esperadas:
+            errores.append("sitemap.xml: debe contener exactamente las URLs canónicas de las páginas indexables (sin 404 ni archivo de Google)")
+        for url in urls:
+            if not url.startswith("https://orillas.app/"):
+                errores.append(f"sitemap.xml: URL fuera del dominio {url}")
+                continue
+            ruta = url[len("https://orillas.app"):]
+            if not os.path.isfile(archivo_de(ruta)):
                 errores.append(f"sitemap.xml: {ruta} no existe")
+    else:
+        for link in doc.getElementsByTagName("link"):
+            url = "".join(n.data for n in link.childNodes if n.nodeType == n.TEXT_NODE).strip()
+            if url.rstrip("/") in ("https://orillas.app/404", "https://orillas.app/404.html"):
+                errores.append("blog/feed.xml: no debe incluir la página 404")
 
 # 6. hora de salida: ninguna nota futura en la salida (control independiente del armador)
 futuras = 0
