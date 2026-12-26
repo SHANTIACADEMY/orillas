@@ -191,10 +191,14 @@ def head(titulo, desc, canon, imagen=None, extra="", tipo="article"):
 <meta property="og:title" content="{e(titulo)}"><meta property="og:description" content="{e(desc)}"><meta property="og:url" content="{BASE}{canon}">
 {og_img}<meta name="twitter:card" content="summary_large_image">
 <link rel="alternate" type="application/rss+xml" title="Blog de Orillas" href="/blog/feed.xml">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b4f5c'/%3E%3Cpath d='M10 40c8-6 14-6 22 0s14 6 22 0' stroke='%23f2853a' stroke-width='6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" type="image/png" sizes="32x32" href="/marca/orillas-v1/favicon-32.png">
+<link rel="icon" type="image/svg+xml" sizes="any" href="/marca/orillas-v1/favicon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{ESTILOS}">
+<link rel="stylesheet" href="/marca/orillas-v1/marca.css">
 <link rel="stylesheet" href="{ESTILOS_BLOG}">
 {ESTILO_NAV_BLOG}
 {extra}</head>

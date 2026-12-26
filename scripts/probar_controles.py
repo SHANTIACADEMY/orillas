@@ -3,6 +3,7 @@
 no toca los archivos reales, no usa claves y no publica nada.
 Uso: python3 scripts/probar_controles.py      (necesita python3 y pyyaml; no baja fotos)"""
 import os, re, shutil, subprocess, sys, tempfile
+import json
 import xml.etree.ElementTree as ET
 
 RAIZ = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -317,6 +318,219 @@ c, s = correr(repo, "scripts/armar.sh", "--ahora", f"{fecha2}T09:00")
 prueba("la imagen del índice cambia cuando se publica la siguiente nota",
        c == 0 and og("blog/index.html", "og:image") == og(f"blog/{slug2}/index.html", "og:image") and
        len(og(f"blog/{slug2}/index.html", "og:image")) == 1, s)
+
+# --- Recursos y marca: el mismo verificador se ejecuta en cada build y en CI ---
+marca_base = "/marca/orillas-v1/"
+logo = marca_base + "orillas-blanco.svg"
+css_marca = '<link rel="stylesheet" href="' + marca_base + 'marca.css">'
+c, s = correr(repo, "scripts/armar.sh", "--ahora", f"{fecha1}T09:00")
+prueba("marca y recursos correctos en sitio, blog y 404", c == 0, s)
+patron_marca = r'<a\b[^>]*class="brand"[^>]*>.*?</a>'
+marca_html = re.search(patron_marca, leer_salida("index.html"), re.S).group(0)
+
+# Borrar recursos reales de la copia de salida: no basta con que las referencias sean correctas.
+for ruta, mensaje in [
+    (logo, "imagen interna inexistente"),
+    (marca_base + "marca.css", "recurso de marca inexistente"),
+    ("/favicon.ico", "recurso de marca inexistente"),
+    (marca_base + "favicon-32.png", "recurso de marca inexistente"),
+    (marca_base + "favicon.svg", "recurso de marca inexistente"),
+    ("/apple-touch-icon.png", "recurso de marca inexistente"),
+]:
+    p = os.path.join(salida, ruta.lstrip("/"))
+    recurso = open(p, "rb").read()
+    os.remove(p)
+    c, s = verif(repo, f"{fecha1}T09:00")
+    prueba(f"se detecta recurso de marca ausente: {ruta}",
+           c != 0 and mensaje in s and ruta in s, s)
+    open(p, "wb").write(recurso)
+
+# Restaurar cada HTML después de verificar para aislar la causa de cada rechazo.
+for nombre, archivo, transformar, mensaje in [
+    ("portada con marca anterior", "index.html",
+     lambda t: re.sub(patron_marca, '<a class="brand" href="/">Orillas</a>', t, count=1, flags=re.S), "marca debe ser"),
+    ("logo sin nombre accesible", "index.html",
+     lambda t: t.replace('alt="Orillas"', 'alt=""', 1), "marca debe ser"),
+    ("logo oculto para lectores de pantalla", "index.html",
+     lambda t: t.replace('alt="Orillas"', 'alt="Orillas" aria-hidden="true"', 1), "marca debe ser"),
+    ("marca enlazada fuera del inicio", "index.html",
+     lambda t: t.replace('<a class="brand" href="/">', '<a class="brand" href="/paquetes.html">', 1), "marca debe ser"),
+    ("marca duplicada", "index.html",
+     lambda t: t.replace(marca_html, marca_html + marca_html, 1), "marca debe ser"),
+    ("marca fuera del encabezado", "index.html",
+     lambda t: t.replace(marca_html, "", 1).replace("</body>", marca_html + "</body>", 1), "marca debe ser"),
+    ("logo con src ambiguo", "index.html",
+     lambda t: t.replace('src="' + logo + '"', 'src="/viejo.svg" src="' + logo + '"', 1), "atributos duplicados"),
+    ("CSS de marca sin referencia", "index.html",
+     lambda t: t.replace(css_marca, "", 1), "CSS de marca"),
+    ("favicon sin referencia", "index.html",
+     lambda t: re.sub(r'<link rel="icon" type="image/svg\+xml"[^>]*>', "", t, count=1), "iconos de marca"),
+    ("índice de blog con marca anterior", "blog/index.html",
+     lambda t: re.sub(patron_marca, '<a class="brand" href="/">Orillas</a>', t, count=1, flags=re.S), "marca debe ser"),
+    ("artículo con marca anterior", f"blog/{slug1}/index.html",
+     lambda t: re.sub(patron_marca, '<a class="brand" href="/">Orillas</a>', t, count=1, flags=re.S), "marca debe ser"),
+    ("404 con marca anterior", "404.html",
+     lambda t: re.sub(patron_marca, '<a class="brand" href="/">Orillas</a>', t, count=1, flags=re.S), "marca debe ser"),
+    ("imagen interna ausente", "index.html",
+     lambda t: t.replace("</main>", '<img src="/falta.png" alt="Prueba"></main>', 1), "imagen interna inexistente"),
+    ("imagen relativa ausente en artículo", f"blog/{slug1}/index.html",
+     lambda t: t.replace("</main>", '<img src="../../falta.png?v=1#foto" alt="Prueba"></main>', 1), "imagen interna inexistente"),
+    ("candidato srcset ausente", "index.html",
+     lambda t: t.replace("</main>", '<img src="' + marca_base + 'favicon-32.png" srcset="/falta.png 2x" alt="Prueba"></main>', 1), "imagen interna inexistente"),
+    ("imagen absoluta del propio dominio con puerto HTTPS", "index.html",
+     lambda t: t.replace("</main>", '<img src="https://orillas.app:443/falta.png" alt="Prueba"></main>', 1), "imagen interna inexistente"),
+    ("imagen absoluta del propio dominio con puerto HTTP", "index.html",
+     lambda t: t.replace("</main>", '<img src="http://orillas.app:80/falta.png" alt="Prueba"></main>', 1), "imagen interna inexistente"),
+    ("segundo candidato srcset ausente", "index.html",
+     lambda t: t.replace("</main>", '<img src="' + marca_base + 'favicon-32.png" srcset="' + marca_base + 'favicon-32.png 1x, /falta.png 2x" alt="Prueba"></main>', 1), "imagen interna inexistente"),
+    ("favicon adicional fuera de head", "index.html",
+     lambda t: t.replace("</body>", '<link rel="icon" href="/favicon.ico"></body>', 1), "deben aparecer sólo en head"),
+    ("CSS de marca adicional fuera de head", "index.html",
+     lambda t: t.replace("</body>", css_marca + "</body>", 1), "deben aparecer sólo en head"),
+    ("nombre anterior en identidad del sitio", "index.html",
+     lambda t: t.replace('property="og:site_name" content="Orillas"',
+                         'property="og:site_name" content="Entre' + ' Orillas"', 1), "nombre anterior de marca"),
+    ("nombre anterior como segmento de título", "index.html",
+     lambda t: re.sub(r"<title>.*?</title>", "<title>Entre" + " Orillas · Krabi</title>", t, count=1),
+     "nombre anterior de marca en metadatos de identidad"),
+    ("nombre anterior en href interno codificado", "index.html",
+     lambda t: t.replace("</main>", '<a href="/marca/entre%2Dorillas-v1/falta.svg">Prueba</a></main>', 1),
+     "nombre anterior de marca en referencia de ruta pública"),
+    ("nombre anterior en src interno absoluto", "index.html",
+     lambda t: t.replace("</main>", '<img src="https://orillas.app/entre' + '-orillas/falta.png" alt="Prueba"></main>', 1),
+     "nombre anterior de marca en referencia de ruta pública"),
+    ("nombre anterior en srcset relativo", f"blog/{slug1}/index.html",
+     lambda t: t.replace("</main>", '<img src="' + marca_base + 'favicon-32.png" srcset="../../entre' + '-orillas/falta.png 2x" alt="Prueba"></main>', 1),
+     "nombre anterior de marca en referencia de ruta pública"),
+    ("source de picture ausente", "index.html",
+     lambda t: t.replace("</main>", '<picture><source srcset="/falta.webp 480w"><img src="' + marca_base + 'favicon-32.png" alt="Prueba"></picture></main>', 1), "imagen interna inexistente"),
+]:
+    p = os.path.join(salida, archivo)
+    original = leer_salida(archivo)
+    cambiado = transformar(original)
+    assert cambiado != original, nombre
+    open(p, "w", encoding="utf-8").write(cambiado)
+    c, s = verif(repo, f"{fecha1}T09:00")
+    prueba(f"se detecta: {nombre}", c != 0 and archivo + ":" in s and mensaje in s, s)
+    open(p, "w", encoding="utf-8").write(original)
+
+# Rutas válidas absolutas/relativas, parámetros y fragmentos; fuentes remotas no requieren red.
+p = os.path.join(salida, "blog", slug1, "index.html")
+original = leer_salida(f"blog/{slug1}/index.html")
+imagenes_validas = (
+    '<img src="../../marca/orillas-v1/favicon-32.png?v=1#foto" '
+    'srcset="/marca/orillas-v1/favicon-32.png 1x, ../../marca/orillas-v1/favicon-32.png 2x" alt="Prueba">'
+    '<img src="https://orillas.app/marca/orillas-v1/favicon-32.png" alt="Prueba">'
+    '<img src="https://orillas.app:443/marca/orillas-v1/favicon-32.png" alt="Prueba">'
+    '<img src="http://orillas.app:80/marca/orillas-v1/favicon-32.png" alt="Prueba">'
+    '<img src="https://no-consultar.invalid/foto.png" alt="Prueba remota">'
+    '<img src="data:image/png;base64,aGVsbG8=" srcset="data:image/png;base64,aGVsbG8= 1x, '
+    '../../marca/orillas-v1/favicon-32.png 2x" alt="Prueba inline">'
+)
+open(p, "w", encoding="utf-8").write(original.replace("</main>", imagenes_validas + "</main>", 1))
+c, s = verif(repo, f"{fecha1}T09:00")
+prueba("imágenes locales relativas/absolutas y srcset válidos; externas sin consultar red", c == 0, s)
+open(p, "w", encoding="utf-8").write(original)
+
+# Los nombres internos y textos accesibles del arte publicable también dicen sólo Orillas.
+for ruta, antes, despues in [
+    (marca_base + "favicon.svg", "<title>Orillas</title>", "<title>Entre" + " orillas</title>"),
+    (marca_base + "marca.css", "/*", "/* entre" + "-orillas "),
+]:
+    p = os.path.join(salida, ruta.lstrip("/"))
+    original = open(p, encoding="utf-8").read()
+    assert antes in original, ruta
+    open(p, "w", encoding="utf-8").write(original.replace(antes, despues, 1))
+    c, s = verif(repo, f"{fecha1}T09:00")
+    prueba(f"se detecta nombre anterior en recurso textual: {ruta}",
+           c != 0 and "nombre anterior de marca en contenido público" in s, s)
+    open(p, "w", encoding="utf-8").write(original)
+ruta_antigua = os.path.join(salida, "marca", "entre" + "-orillas-v1", "reserva.txt")
+os.makedirs(os.path.dirname(ruta_antigua))
+open(ruta_antigua, "w", encoding="utf-8").write("Recurso de prueba")
+c, s = verif(repo, f"{fecha1}T09:00")
+prueba("se detecta nombre anterior en ruta de archivo publicable",
+       c != 0 and "nombre anterior de marca en ruta pública" in s, s)
+shutil.rmtree(os.path.dirname(ruta_antigua))
+
+# Una frase descriptiva puede aparecer en el cuerpo, fotos y metadatos editoriales.
+p = os.path.join(salida, "blog", slug1, "index.html")
+original = leer_salida(f"blog/{slug1}/index.html")
+frase_editorial = "Cruzar entre" + " orillas es parte del recorrido."
+datos_editoriales = []
+
+
+def cambiar_editorial(valor):
+    if isinstance(valor, dict):
+        if valor.get("@type") in ("BlogPosting", "Article"):
+            valor["headline"] = frase_editorial
+            valor["description"] = frase_editorial
+            datos_editoriales.append(True)
+        for hijo in valor.values():
+            cambiar_editorial(hijo)
+    elif isinstance(valor, list):
+        for hijo in valor:
+            cambiar_editorial(hijo)
+
+
+def json_editorial(m):
+    valor = json.loads(m.group(1))
+    cambiar_editorial(valor)
+    return '<script type="application/ld+json">' + json.dumps(valor, ensure_ascii=False) + "</script>"
+
+
+editorial, metas_cambiadas = re.subn(
+    r'(<meta (?:name="description"|property="og:(?:title|description)") content=")[^"]*(">)',
+    lambda m: m.group(1) + frase_editorial + m.group(2), original)
+assert metas_cambiadas == 3
+editorial = re.sub(r"<title>.*?</title>", "<title>" + frase_editorial + " · Orillas</title>", editorial, count=1)
+editorial = re.sub(r'<script type="application/ld\+json">(.*?)</script>', json_editorial, editorial, flags=re.S)
+assert datos_editoriales
+editorial = editorial.replace("</article>",
+    "<p>" + frase_editorial + "</p>" +
+    '<img src="' + marca_base + 'favicon-32.png" alt="' + frase_editorial + '" title="' + frase_editorial + '">' +
+    '<a href="https://fuente.example/cruzar-entre' + '-orillas">Fuente editorial</a></article>', 1)
+open(p, "w", encoding="utf-8").write(editorial)
+c, s = verif(repo, f"{fecha1}T09:00")
+prueba("frase editorial permitida en cuerpo, foto, título, descripción y JSON-LD del artículo", c == 0, s)
+open(p, "w", encoding="utf-8").write(original)
+
+# La identidad del editor en JSON-LD sí debe seguir siendo Orillas.
+editores_cambiados = []
+
+
+def cambiar_editor(valor):
+    if isinstance(valor, dict):
+        if isinstance(valor.get("publisher"), dict):
+            valor["publisher"]["name"] = "Entre" + " Orillas"
+            editores_cambiados.append(True)
+        for hijo in valor.values():
+            cambiar_editor(hijo)
+    elif isinstance(valor, list):
+        for hijo in valor:
+            cambiar_editor(hijo)
+
+
+def json_editor_anterior(m):
+    valor = json.loads(m.group(1))
+    cambiar_editor(valor)
+    return '<script type="application/ld+json">' + json.dumps(valor, ensure_ascii=False) + "</script>"
+
+
+editor_anterior = re.sub(r'<script type="application/ld\+json">(.*?)</script>', json_editor_anterior, original, flags=re.S)
+assert editores_cambiados
+open(p, "w", encoding="utf-8").write(editor_anterior)
+c, s = verif(repo, f"{fecha1}T09:00")
+prueba("se detecta nombre anterior en publisher JSON-LD",
+       c != 0 and "nombre anterior de marca en metadatos de identidad" in s, s)
+open(p, "w", encoding="utf-8").write(original)
+
+# El archivo HTML de Google no es una página del sitio ni necesita la marca.
+google = os.path.join(salida, "google0123456789abcdef.html")
+open(google, "w", encoding="utf-8").write("google-site-verification: google0123456789abcdef.html")
+c, s = verif(repo, f"{fecha1}T09:00")
+prueba("HTML de verificación Google queda exceptuado de marca y recursos", c == 0, s)
+os.remove(google)
 
 # --- Flujos de GitHub Actions ---
 c, s = correr(repo, "python3", "scripts/verificar_flujos.py")
