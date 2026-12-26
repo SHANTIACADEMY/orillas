@@ -62,7 +62,7 @@ def enlaces_blog_correctos(repo, disponible):
                 return False
             if links_pie != (["Blog (Spanish)" if ingles else "Blog"] if disponible else []):
                 return False
-            if len(re.findall(r'href="[^"]+"', pie.group(0))) != (12 if disponible else 11):
+            if len(re.findall(r'href="[^"]+"', pie.group(0))) != (13 if disponible else 12):
                 return False
             if s.count('<style id="orillas-blog-nav">') != (1 if disponible and not ingles else 0):
                 return False
@@ -95,12 +95,12 @@ ultima = notas(repo)[-1][:10]
 c, s = correr(repo, "scripts/armar.sh", "--ahora", f"{fecha1}T08:59")
 prueba("08:59 del día de la primera nota: no sale ninguna y no hay /blog/",
        c == 0 and "0 notas publicadas" in s and not os.path.exists(os.path.join(repo, "_salida/public/blog")), s)
-prueba("08:59: pies de 11 enlaces, sin menú Blog ni cambios en el sitio",
+prueba("08:59: pies de 12 enlaces, sin menú Blog ni cambios en el sitio",
        c == 0 and enlaces_blog_correctos(repo, False) and sitio_sin_otros_cambios(repo), s)
 c, s = correr(repo, "scripts/armar.sh", "--ahora", f"{fecha1}T09:00")
 prueba("09:00 del mismo día: sale la primera nota",
        c == 0 and s.startswith("1 notas publicadas") and os.path.exists(os.path.join(repo, f"_salida/public/blog/{slug1}/index.html")), s)
-prueba("09:00: menú Blog en español y pies de 12 enlaces con rótulos por idioma",
+prueba("09:00: menú Blog en español y pies de 13 enlaces con rótulos por idioma",
        c == 0 and enlaces_blog_correctos(repo, True), s)
 prueba("la navegación generada preserva el resto de los HTML y el archivo de Google",
        c == 0 and sitio_sin_otros_cambios(repo), s)

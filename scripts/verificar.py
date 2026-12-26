@@ -139,8 +139,8 @@ for p in sorted(paginas):
         errores.append(f"{nombre}: no tiene pie")
     elif m.group(0).strip() != esperado:
         errores.append(f"{nombre}: el pie es distinto al pie único ({'pie-en.html' if en_ingles else 'pie.html'})")
-    if m and len(re.findall(r'href="[^"]+"', m.group(0))) != (12 if hay_blog else 11):
-        errores.append(f"{nombre}: el pie debe tener {12 if hay_blog else 11} enlaces")
+    if m and len(re.findall(r'href="[^"]+"', m.group(0))) != (13 if hay_blog else 12):
+        errores.append(f"{nombre}: el pie debe tener {13 if hay_blog else 12} enlaces")
     # El menú español enlaza el blog solo cuando hay alguna nota elegible.
     menu = re.search(r'<header class="nav(?: blog-disponible)?">.*?</header>', s, re.S)
     enlaces_blog = re.findall(r'<a\b[^>]*href="/blog/"[^>]*>(.*?)</a>', menu.group(0), re.S) if menu else []
