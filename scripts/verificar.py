@@ -10,6 +10,8 @@ pie-en.html en las páginas en inglés (lang="en", hoy solo Partners). Los dos p
 tener la misma estructura, los mismos estilos y los mismos enlaces en el mismo orden."""
 import datetime, json, os, re, sys, xml.dom.minidom
 from html.parser import HTMLParser
+from html import unescape
+from urllib.parse import unquote, urljoin, urlsplit
 
 TZ = datetime.timezone(datetime.timedelta(hours=-3))
 args = sys.argv[1:]
@@ -95,6 +97,216 @@ class Metadatos(HTMLParser):
             self.en_head = False
 
 
+
+MARCA = "/marca/orillas-v1/"
+LOGO = MARCA + "orillas-blanco.svg"
+CSS_MARCA = MARCA + "marca.css"
+ICONOS = ["/favicon.ico", MARCA + "favicon-32.png", MARCA + "favicon.svg"]
+ICONO_IOS = "/apple-touch-icon.png"
+
+
+def urls_srcset(valor):
+    """Separar candidatos sin partir las comas que forman parte de una URL data:."""
+    resto = valor
+    while resto:
+        resto = resto.lstrip(" \t\r\n\f,")
+        if not resto:
+            return
+        m = re.match(r"\S+", resto)
+        url = m.group(0)
+        resto = resto[len(url):]
+        if url.endswith(","):
+            url = url.rstrip(",")
+        else:
+            # Lo que sigue a la URL son descriptores (480w, 2x), hasta la próxima coma.
+            coma = resto.find(",")
+            resto = resto[coma + 1:] if coma >= 0 else ""
+        if url:
+            yield url
+
+
+def recurso_interno(ref, pagina):
+    """Resolver recursos contra la URL de la página, sólo en disco y sin consultar la red."""
+    if not ref or not ref.strip():
+        return ""
+    try:
+        url = urlsplit(urljoin("https://orillas.app/" + pagina.replace(os.sep, "/"), ref.strip()))
+        propio = (url.scheme in ("http", "https") and url.hostname == "orillas.app" and
+                  url.port in (None, 443 if url.scheme == "https" else 80))
+    except ValueError:
+        return ""
+    if not propio:
+        return None  # Imágenes externas o data: quedan fuera de esta comprobación local.
+    ruta = os.path.realpath(os.path.join(pub, unquote(url.path).lstrip("/")))
+    raiz = os.path.realpath(pub)
+    if os.path.commonpath([raiz, ruta]) != raiz:
+        return ""
+    return ruta
+
+
+class RecursosMarca(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.en_head = False
+        self.cabeceras, self.picture = [], 0
+        self.enlaces, self.imagenes, self.marcas, self.ambiguos = [], [], [], []
+        self.marca = None
+        self.identidades, self.titulos, self.datos_ld, self.rutas = [], [], [], []
+        self.titulo, self.json_ld = None, None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "head":
+            self.en_head = True
+        if tag == "title" and self.en_head:
+            self.titulo = []
+        if tag == "script" and (a.get("type") or "").lower() == "application/ld+json":
+            self.json_ld = []
+        if tag == "meta" and self.en_head:
+            campo = (a.get("property") or a.get("name") or "").lower()
+            if campo in ("og:site_name", "application-name", "apple-mobile-web-app-title"):
+                self.identidades.append(a.get("content") or "")
+        self.rutas.extend(a[k] for k in ("href", "src") if a.get(k))
+        if tag == "header":
+            self.cabeceras.append("nav" in (a.get("class") or "").split())
+        if tag == "picture":
+            self.picture += 1
+        es_marca = tag == "a" and "brand" in (a.get("class") or "").split()
+        if tag in ("img", "source", "link") or es_marca:
+            nombres = [k for k, _ in attrs]
+            if len(nombres) != len(set(nombres)):
+                self.ambiguos.append(tag)
+        if tag == "link":
+            self.enlaces.append((self.en_head, a))
+        if es_marca:
+            self.marca = {"atributos": a, "en_nav": any(self.cabeceras), "imagenes": [], "texto": []}
+            self.marcas.append(self.marca)
+        if tag == "img":
+            if "src" in a:
+                self.imagenes.append(a.get("src"))
+            if self.marca is not None:
+                self.marca["imagenes"].append(a)
+        if tag == "img" or (tag == "source" and self.picture):
+            candidatos = list(urls_srcset(a.get("srcset") or ""))
+            self.imagenes.extend(candidatos)
+            self.rutas.extend(candidatos)
+
+    def handle_data(self, texto):
+        if self.titulo is not None:
+            self.titulo.append(texto)
+        if self.json_ld is not None:
+            self.json_ld.append(texto)
+        if self.marca is not None and texto.strip():
+            self.marca["texto"].append(texto.strip())
+
+    def handle_endtag(self, tag):
+        if tag == "title" and self.titulo is not None:
+            self.titulos.append("".join(self.titulo))
+            self.titulo = None
+        if tag == "script" and self.json_ld is not None:
+            self.datos_ld.append("".join(self.json_ld))
+            self.json_ld = None
+        if tag == "head":
+            self.en_head = False
+        if tag == "header" and self.cabeceras:
+            self.cabeceras.pop()
+        if tag == "picture":
+            self.picture = max(0, self.picture - 1)
+        if tag == "a":
+            self.marca = None
+
+
+def nombres_de_identidad_json(valor):
+    """Identidad del sitio/editor, sin inspeccionar titulares o descripciones del artículo."""
+    nombres = []
+    if isinstance(valor, dict):
+        tipos = valor.get("@type", [])
+        if isinstance(tipos, str):
+            tipos = [tipos]
+        if any(t in ("Organization", "WebSite") for t in tipos) and isinstance(valor.get("name"), str):
+            nombres.append(valor["name"])
+        editor = valor.get("publisher")
+        if isinstance(editor, str):
+            nombres.append(editor)
+        elif isinstance(editor, dict) and isinstance(editor.get("name"), str):
+            nombres.append(editor["name"])
+        for hijo in valor.values():
+            nombres.extend(nombres_de_identidad_json(hijo))
+    elif isinstance(valor, list):
+        for hijo in valor:
+            nombres.extend(nombres_de_identidad_json(hijo))
+    return nombres
+
+
+def verificar_recursos_y_marca(texto, nombre):
+    datos = RecursosMarca()
+    datos.feed(texto)
+    if datos.ambiguos:
+        errores.append(f"{nombre}: recursos o marca con atributos duplicados")
+    identidades = list(datos.identidades)
+    for bloque in datos.datos_ld:
+        try:
+            identidades.extend(nombres_de_identidad_json(json.loads(bloque)))
+        except (ValueError, TypeError):
+            pass  # El control de datos estructurados informa el JSON inválido más abajo.
+    # Un título editorial puede decir "cruzar entre" + " orillas"; sólo un segmento
+    # que sea exactamente el nombre descartado representa la identidad de la marca.
+    titulo_anterior = any(
+        re.fullmatch(r"entre(?:\s+|-)orillas", unescape(parte).strip(), re.I)
+        for titulo in datos.titulos for parte in re.split(r"[·|–—]", titulo))
+    if titulo_anterior or any(contiene_nombre_anterior(x) for x in identidades):
+        errores.append(f"{nombre}: nombre anterior de marca en metadatos de identidad")
+    for ref in datos.rutas:
+        archivo = recurso_interno(ref, nombre)
+        if archivo and contiene_nombre_anterior(os.path.relpath(archivo, pub)):
+            errores.append(f"{nombre}: nombre anterior de marca en referencia de ruta pública")
+    for ref in datos.imagenes:
+        archivo = recurso_interno(ref, nombre)
+        if archivo is not None and (not archivo or not os.path.isfile(archivo)):
+            errores.append(f"{nombre}: imagen interna inexistente {ref!r}")
+
+    def visible(a):
+        return ("hidden" not in a and (a.get("aria-hidden") or "").lower() != "true" and
+                (a.get("role") or "").lower() not in ("none", "presentation"))
+
+    marca_ok = len(datos.marcas) == 1
+    if marca_ok:
+        marca = datos.marcas[0]
+        a = marca["atributos"]
+        marca_ok = (marca["en_nav"] and a.get("href") == "/" and visible(a) and
+                    a.get("aria-label", "Orillas") == "Orillas" and
+                    not marca["texto"] and len(marca["imagenes"]) == 1)
+        if marca_ok:
+            img = marca["imagenes"][0]
+            marca_ok = (img.get("src") == LOGO and img.get("alt") == "Orillas" and visible(img) and
+                        img.get("aria-label", "Orillas") == "Orillas")
+    if not marca_ok:
+        errores.append(f"{nombre}: marca debe ser un único logo accesible Orillas en el encabezado, enlazado a /")
+
+    def hrefs(rel):
+        return [a.get("href") for en_head, a in datos.enlaces
+                if en_head and rel in (a.get("rel") or "").lower().split()]
+
+    for en_head, a in datos.enlaces:
+        rel = (a.get("rel") or "").lower().split()
+        if not en_head and ("icon" in rel or "apple-touch-icon" in rel or
+                            ("stylesheet" in rel and a.get("href") == CSS_MARCA)):
+            errores.append(f"{nombre}: iconos y CSS de marca deben aparecer sólo en head")
+    if hrefs("stylesheet").count(CSS_MARCA) != 1:
+        errores.append(f"{nombre}: falta CSS de marca único en head")
+    if hrefs("icon") != ICONOS or hrefs("apple-touch-icon") != [ICONO_IOS]:
+        errores.append(f"{nombre}: iconos de marca incorrectos, ausentes o duplicados en head")
+    for ref in [CSS_MARCA] + ICONOS + [ICONO_IOS]:
+        archivo = recurso_interno(ref, nombre)
+        if not archivo or not os.path.isfile(archivo):
+            errores.append(f"{nombre}: recurso de marca inexistente {ref}")
+
+
+def contiene_nombre_anterior(texto):
+    # También evita referencias antiguas en rutas y nombres accesibles de SVG.
+    return re.search(r"entre(?:\s+|-)orillas", unescape(texto), re.I) is not None
+
+
 def url_canonica(nombre):
     if nombre == "index.html":
         return "https://orillas.app/"
@@ -109,12 +321,24 @@ urls_esperadas = set()
 paginas = []
 for raiz, _, archivos in os.walk(pub):
     for a in archivos:
+        ruta = os.path.join(raiz, a)
+        relativa = os.path.relpath(ruta, pub).replace(os.sep, "/")
+        if contiene_nombre_anterior(relativa):
+            errores.append(f"{relativa}: nombre anterior de marca en ruta pública")
+        # El cuerpo y los metadatos editoriales no son nombres de marca.
+        # HTML se analiza por contexto en verificar_recursos_y_marca.
+        if (relativa.startswith("marca/") and
+                os.path.splitext(a)[1].lower() in (".svg", ".css", ".txt", ".json")):
+            contenido = open(ruta, encoding="utf-8", errors="replace").read()
+            if contiene_nombre_anterior(contenido):
+                errores.append(f"{relativa}: nombre anterior de marca en contenido público")
         if a.endswith(".html") and not re.fullmatch(r"google[0-9a-f]+\.html", a):  # archivo de Search Console
-            paginas.append(os.path.join(raiz, a))
+            paginas.append(ruta)
 
 for p in sorted(paginas):
     nombre = os.path.relpath(p, pub)
     s = open(p, encoding="utf-8").read()
+    verificar_recursos_y_marca(s, nombre)
     metas = Metadatos()
     metas.feed(s)
     if metas.duplicados:
