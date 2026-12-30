@@ -47,6 +47,8 @@ VERIF=()
 if [ "$MODO" = ensayo ]; then EXTRA=(--borradores); VERIF=(--ensayo); fi
 python3 blog/build_blog.py _salida/public --fotos "${FOTOS:-local}" --cache .cache-fotos \
   --pie sitio/parciales/pie.html --estilos "$ESTILOS" --ahora "$AHORA" ${EXTRA[@]+"${EXTRA[@]}"}
+# Añadir únicamente la guarda local de consentimiento a páginas públicas, incluido el blog.
+python3 scripts/integrar_analitica.py _salida/public
 # robots.txt: que Google encuentre el sitemap (solo en la salida; el archivo del sitio no se toca)
 grep -q '^Sitemap:' _salida/public/robots.txt || printf '\nSitemap: https://orillas.app/sitemap.xml\n' >> _salida/public/robots.txt
 python3 scripts/verificar.py _salida/public sitio/parciales/pie.html sitio/parciales/pie-en.html \
