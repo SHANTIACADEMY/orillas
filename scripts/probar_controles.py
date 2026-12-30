@@ -82,6 +82,12 @@ def sitio_sin_otros_cambios(repo):
         salida = salida.replace(' · <a href="/blog/">Blog</a>', "")
         salida = salida.replace('<a href="/blog/">Blog</a>', "")
         salida = salida.replace('class="nav blog-disponible"', 'class="nav"')
+        # El build puede añadir una única guarda local (no un script externo).
+        guarda = '<script src="/analitica-orillas-v1.js" defer></script>\n'
+        esperada = 0 if archivo == "404.html" or re.fullmatch(r"google[0-9a-f]+\.html", archivo) else 1
+        if salida.count(guarda) != esperada:
+            return False
+        salida = salida.replace(guarda, "")
         if salida != fuente:
             return False
     return True
@@ -107,6 +113,22 @@ prueba("la navegación generada preserva el resto de los HTML y el archivo de Go
        c == 0 and sitio_sin_otros_cambios(repo), s)
 c, s = correr(repo, "scripts/armar.sh", "--ahora", f"{ultima}T09:00")
 prueba(f"09:00 del día de la última nota: salen las {total}", c == 0 and s.startswith(f"{total} notas publicadas"), s)
+# La guarda debe existir en cada ruta pública canónica (incluido el blog generado),
+# nunca en 404 ni la verificación Google. No se inserta código remoto directo.
+def guarda_analitica_correcta(repo):
+    for raiz, _, archivos in os.walk(os.path.join(repo, "_salida/public")):
+        for archivo in archivos:
+            if not archivo.endswith(".html"):
+                continue
+            texto = open(os.path.join(raiz, archivo), encoding="utf-8").read()
+            n = 0 if archivo == "404.html" or re.fullmatch(r"google[0-9a-f]+\.html", archivo) else 1
+            if texto.count('<script src="/analitica-orillas-v1.js" defer></script>') != n or "static.getclicky.com/js" in texto:
+                return False
+    return True
+
+prueba("analítica: solo guarda local única en cada página y nota; 404 y archivo Google intactos",
+       c == 0 and guarda_analitica_correcta(repo), s)
+
 c, s = correr(repo, "scripts/armar.sh", "--produccion", "--ahora", f"{ultima}T09:00")
 prueba("--produccion no acepta --ahora", c != 0 and "NO SE PUBLICA" in s, s)
 c, s = correr(repo, "scripts/armar.sh", "--produccion", env_extra={"AHORA_ENSAYO": f"{ultima}T09:00"})
